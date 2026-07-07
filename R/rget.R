@@ -539,16 +539,19 @@ spider_curl <- function(to_visit, visited = character(), download_queue = charac
                 x <- fetch_memory_retries(retries = retries, is_ftp = ftp, url = url, curl_opts = opts$curl_config$options)
             }
             if (is.null(x)) next
-            ## TODO check for error?
-            ## did the request redirect?
-            hdrs <- curl::parse_headers(rawToChar(x$headers), multiple = TRUE)
-            redirs <- unlist(lapply(hdrs, function(z) if (any(grepl("^HTTP.*[[:space::]3[[:digit:]][[:digit:]]", z))) na.omit(stringr::str_match(z, "^Location[[:space:]]*:[[:space:]]*(.+)")[, 2])))
-            if (length(redirs) > 0) {
-                ## where did it redirect to? We might have had multiple redirects, but the last one is the relevant one
-                ## our `url` variable needs to take this value, so that when we construct absolute URLs (relative to this base) they are correct
-                url <- tail(redirs, 1)
+                        ## did the request redirect? If so, take the final (effective)
+                        ## URL as reported by curl, so that relative links on the
+                      ## returned page are resolved against the correct base. This
+                        ## copes with redirect chains and with relative Location
+                        ## headers, neither of which the previous header-parsing
+                        ## approach handled reliably. Note that the request URL was
+                        ## URL-encoded before fetching, so the no-redirect case is
+                        ## detected against that form (in which case we keep our
+                        ## original url value, as before)
+                        if (!is.null(x$url) && nzchar(x$url) && !identical(x$url, URLencode(url))) {
+                              url <- x$url
             }
-            if (ftp) {
+          if (ftp) {
                 ## treat as text (i.e. standard ftp directory listing)
                 ## except if it comes back as text/html, try parsing it as html
                 ## an FTP request through a proxy may be turned into HTML, grrr

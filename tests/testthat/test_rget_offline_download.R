@@ -83,6 +83,31 @@ test_that("redirected start URLs rebase relative links correctly", {
     })
 })
 
+test_that("relative Location headers rebase correctly", {
+    skip_if_not_installed("webfakes")
+    bb_with_tempdir({
+        ## a relative Location (legal per RFC 7231) must still yield an
+        ## absolute base for links on the redirected-to page
+        res <- bb_rget(web$url("/redirect-rel/"), level = 1, no_host = TRUE)
+        expect_true(isTRUE(res$ok))
+        ff <- res$files[[1]]
+        expect_equal(ff$url, web$url("/data/README.txt"))
+        expect_true(all(ff$was_downloaded))
+        expect_true(file.exists("data/README.txt"))
+    })
+})
+
+test_that("multi-hop redirect chains rebase against the final hop", {
+    skip_if_not_installed("webfakes")
+    bb_with_tempdir({
+        res <- bb_rget(web$url("/redirect-chain/"), level = 1, no_host = TRUE)
+        expect_true(isTRUE(res$ok))
+        ff <- res$files[[1]]
+        expect_equal(ff$url, web$url("/data/README.txt"))
+        expect_true(file.exists("data/README.txt"))
+    })
+})
+
 test_that("basic auth: 401 without credentials, success with them", {
     skip_if_not_installed("webfakes")
     bb_with_tempdir({

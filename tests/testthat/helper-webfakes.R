@@ -155,11 +155,24 @@ bb_test_app <- function() {
         send_payload(req, res)
     })
 
-    ## --- redirect entry point ----------------------------------------------
+    ## --- redirect entry points ----------------------------------------------
     app$get("/redirect/", function(req, res) {
         host <- req$get_header("Host")
         res$set_status(302L)
         res$set_header("Location", paste0("http://", host, "/data/"))
+        res$send("")
+    })
+    ## relative Location header: legal per RFC 7231, resolved by curl
+    app$get("/redirect-rel/", function(req, res) {
+        res$set_status(302L)
+        res$set_header("Location", "/data/")
+        res$send("")
+    })
+    ## two-hop chain: /redirect-chain/ -> /redirect/ -> /data/
+    app$get("/redirect-chain/", function(req, res) {
+        host <- req$get_header("Host")
+        res$set_status(302L)
+        res$set_header("Location", paste0("http://", host, "/redirect/"))
         res$send("")
     })
 
