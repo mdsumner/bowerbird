@@ -499,8 +499,18 @@ rget_do_downloads <- function(downloads, use_url_directory, no_host, cut_dirs, t
 ##    as curl_with_retries; other HTTP errors raise a warning, or an
 ##    error if stop_on_download_error is TRUE
 ## One intentional difference from the sequential path: with
-## stop_on_download_error = TRUE, transfers already in flight in the
-## same round will complete before the error is raised.
+## stop_on_download_error = TRUE, transfers already in flight when the
+## error occurs will complete before the error is raised.
+##
+## IMPORTANT implementation constraint: R has a hard limit on the
+## number of simultaneously open connections (128 by default), and each
+## in-flight transfer streams to an open file connection. Handles are
+## therefore added to the pool via a refill-from-callback pattern: only
+## parallel_downloads transfers (and hence connections) are ever open
+## at once, and each completion callback finalizes its own file and
+## adds the next queued handle. Do NOT add the whole queue up front.
+## Any connections still open if the run is interrupted are closed via
+## on.exit.
 rget_pool_downloads <- function(downloads, fnames, curl_config, clobber, remote_time, retries, stop_on_download_error, parallel_downloads, verbose) {
     n <- length(downloads$url)
     attempts <- rep(0L, n)
@@ -514,18 +524,73 @@ rget_pool_downloads <- function(downloads, fnames, curl_config, clobber, remote_
         }
     }
     stop_msg <- NULL
+    ## connections currently open, keyed by download index, so that an
+    ## interrupted run does not leak entries in R's connection table
+    live <- new.env(parent = emptyenv())
+    on.exit(for (nm in ls(live)) try(close(live[[nm]]), silent = TRUE), add = TRUE)
     round <- 0L
     while (length(to_do) > 0 && is.null(stop_msg)) {
         round <- round + 1L
         if (round > 1) Sys.sleep(round - 1) ## same backoff schedule as curl_with_retries
         if (verbose) cat(sprintf(" downloading %d file%s (up to %d in parallel) ...\n", length(to_do), if (length(to_do) > 1) "s" else "", parallel_downloads))
         pool <- curl::new_pool(total_con = parallel_downloads, host_con = parallel_downloads)
-        state <- new.env(parent = emptyenv())
-        state$results <- list()
+        queue <- to_do
+        next_round <- integer(0)
+        halt <- FALSE
+        ## finalize a completed (or failed) transfer; runs inside the
+        ## done/fail callbacks, i.e. during multi_run, in this frame's
+        ## lexical scope (hence the <<- assignments)
+        finish_one <- function(i, dlf, status_code, headers, errmsg) {
+            df <- downloads$url[i]
+            fname <- fnames[i]
+            failed <- FALSE
+            transient <- FALSE
+            ermsg <- NULL
+            if (!is.null(errmsg)) {
+                ## connection-level failure, treat as transient
+                failed <- TRUE
+                transient <- TRUE
+                ermsg <- paste0("Error downloading ", df, ": ", errmsg)
+            } else if (httr::http_error(status_code)) {
+                failed <- TRUE
+                is_ftp <- grepl("^ftp", df, ignore.case = TRUE)
+                transient <- grepl("^5", status_code) || (is_ftp && grepl("^4", status_code))
+                ermsg <- paste0("Error downloading ", df, ": ", httr::http_status(status_code)$message)
+            }
+            if (!failed) {
+                if (file.exists(dlf) && file.info(dlf)$size > 0) {
+                    ## file was updated
+                    downloads$was_downloaded[i] <<- TRUE
+                    if (!dir.exists(dirname(fname))) dir.create(dirname(fname), recursive = TRUE)
+                    if (file.exists(fname)) file.remove(fname)
+                    file.copy(dlf, fname)
+                    file.remove(dlf)
+                    ## set local file time if appropriate
+                    if (remote_time) set_file_timestamp(path = fname, hdrs = parse_headers_list(headers))
+                    if (verbose) cat(" downloaded:", df, "\n")
+                } else {
+                    if (file.exists(dlf)) file.remove(dlf)
+                    if (verbose) cat(" file unchanged on server, not downloading:", df, "\n")
+                }
+            } else {
+                if (file.exists(dlf)) file.remove(dlf)
+                if (transient && attempts[i] < max_tries) {
+                    next_round <<- c(next_round, i)
+                } else if (stop_on_download_error) {
+                    if (is.null(stop_msg)) stop_msg <<- ermsg
+                    halt <<- TRUE ## stop refilling; in-flight transfers complete
+                } else {
+                    warning(ermsg)
+                    if (verbose) cat(ermsg, "\n")
+                }
+            }
+            invisible(NULL)
+        }
         add_one <- function(i) {
             ## force the index now: the done/fail callbacks below run
             ## later, and must not see a lazily-evaluated loop variable
             force(i)
+            attempts[i] <<- attempts[i] + 1L
             df <- downloads$url[i]
             myopts <- curl_config$options
             is_ftp <- grepl("^ftp", df, ignore.case = TRUE)
@@ -537,73 +602,36 @@ rget_pool_downloads <- function(downloads, fnames, curl_config, clobber, remote_
             }
             dlf <- tempfile()
             con <- file(dlf, open = "wb")
+            live[[as.character(i)]] <- con
             h <- curl::new_handle(url = URLencode(df))
             if (length(myopts) > 0) curl::handle_setopt(h, .list = myopts)
             curl::multi_add(h, done = function(res) {
                 close(con)
-                state$results[[length(state$results) + 1L]] <- list(i = i, dlf = dlf, status_code = res$status_code, headers = res$headers, errmsg = NULL)
+                rm(list = as.character(i), envir = live)
+                finish_one(i, dlf, res$status_code, res$headers, NULL)
+                add_next()
             }, fail = function(errmsg) {
                 close(con)
-                state$results[[length(state$results) + 1L]] <- list(i = i, dlf = dlf, status_code = NA_integer_, headers = NULL, errmsg = errmsg)
+                rm(list = as.character(i), envir = live)
+                finish_one(i, dlf, NA_integer_, NULL, errmsg)
+                add_next()
             }, data = con, pool = pool)
         }
-        for (i in to_do) {
-            attempts[i] <- attempts[i] + 1L
+        add_next <- function() {
+            if (halt || length(queue) < 1) return(invisible(NULL))
+            i <- queue[1]
+            queue <<- queue[-1]
             add_one(i)
         }
+        ## prime the pump with at most parallel_downloads transfers;
+        ## completion callbacks keep it topped up
+        for (k in seq_len(min(parallel_downloads, length(queue)))) add_next()
         curl::multi_run(pool = pool)
-        next_round <- integer(0)
-        for (r in state$results) {
-            i <- r$i
-            df <- downloads$url[i]
-            fname <- fnames[i]
-            failed <- FALSE
-            transient <- FALSE
-            ermsg <- NULL
-            if (!is.null(r$errmsg)) {
-                ## connection-level failure, treat as transient
-                failed <- TRUE
-                transient <- TRUE
-                ermsg <- paste0("Error downloading ", df, ": ", r$errmsg)
-            } else if (httr::http_error(r$status_code)) {
-                failed <- TRUE
-                is_ftp <- grepl("^ftp", df, ignore.case = TRUE)
-                transient <- grepl("^5", r$status_code) || (is_ftp && grepl("^4", r$status_code))
-                ermsg <- paste0("Error downloading ", df, ": ", httr::http_status(r$status_code)$message)
-            }
-            if (!failed) {
-                if (file.exists(r$dlf) && file.info(r$dlf)$size > 0) {
-                    ## file was updated
-                    downloads$was_downloaded[i] <- TRUE
-                    if (!dir.exists(dirname(fname))) dir.create(dirname(fname), recursive = TRUE)
-                    if (file.exists(fname)) file.remove(fname)
-                    file.copy(r$dlf, fname)
-                    file.remove(r$dlf)
-                    ## set local file time if appropriate
-                    if (remote_time) set_file_timestamp(path = fname, hdrs = parse_headers_list(r$headers))
-                    if (verbose) cat(" downloaded:", df, "\n")
-                } else {
-                    if (file.exists(r$dlf)) file.remove(r$dlf)
-                    if (verbose) cat(" file unchanged on server, not downloading:", df, "\n")
-                }
-            } else {
-                if (file.exists(r$dlf)) file.remove(r$dlf)
-                if (transient && attempts[i] < max_tries) {
-                    next_round <- c(next_round, i)
-                } else if (stop_on_download_error) {
-                    if (is.null(stop_msg)) stop_msg <- ermsg
-                } else {
-                    warning(ermsg)
-                    if (verbose) cat(ermsg, "\n")
-                }
-            }
-        }
         to_do <- next_round
     }
     if (!is.null(stop_msg)) stop(stop_msg)
     downloads
 }
-
 ## curl_fetch_memory and _disk wrappers with retries
 fetch_memory_retries <- function(retries = 0L, is_ftp = FALSE, curl_opts, ...) {
     curl_with_retries(curl::curl_fetch_memory, n_tries = retries + 1L, is_ftp = is_ftp, curl_opts = curl_opts, ...)

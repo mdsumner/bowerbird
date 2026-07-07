@@ -139,6 +139,29 @@ test_that("parallel_downloads flows through a bb_source method definition", {
     expect_true(all(st2$files[[1]]$note == "existing copy"))
 })
 
+test_that("large queues do not exhaust R's connection table", {
+    skip_if_not_installed("webfakes")
+    ## R allows at most 128 simultaneously open connections; a queue
+    ## much larger than that must be transferred with only
+    ## parallel_downloads connections open at a time (refill from
+    ## completion callbacks, not add-everything-up-front)
+    bb_with_tempdir({
+        n_base <- nrow(showConnections())
+        urls <- vapply(1:200, function(i) web$url(sprintf("/many/f%04d.nc", i)), "")
+        r <- bb_rget(urls, level = 0, parallel_downloads = 8, no_host = TRUE)
+        expect_true(isTRUE(r$ok))
+        ff <- r$files[[1]]
+        expect_equal(nrow(ff), 200L)
+        expect_true(all(ff$was_downloaded))
+        expect_true(all(file.exists(ff$file)))
+        ## spot-check content integrity at scale
+        expect_equal(readLines(ff$file[grepl("f0137", ff$file)]),
+                     sub("\n$", "", bb_test_payload("/many/f0137.nc")))
+        ## no connections leaked
+        expect_equal(nrow(showConnections()), n_base)
+    })
+})
+
 test_that("wait > 0 falls back to sequential, dry_run stays dry", {
     skip_if_not_installed("webfakes")
     bb_with_tempdir({
