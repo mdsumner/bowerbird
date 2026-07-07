@@ -1,7 +1,7 @@
 Package: bowerbird
 Type: Package
 Title: Keep a Collection of Sparkly Data Resources
-Version: 0.19.2
+Version: 0.19.2.9001
 Authors@R: c(person("Ben", "Raymond", email = "ben.raymond@aad.gov.au", role = c("aut", "cre")),
              person("Michael", "Sumner", role = "aut"),
              person("Miles", "McBain", email = "miles.mcbain@gmail.com", role = c("rev", "ctb")),
@@ -38,7 +38,8 @@ Encoding: UTF-8
 Suggests:
     covr,
     knitr,
-    testthat
+    testthat,
+    webfakes
 VignetteBuilder: knitr
 Remotes: cloudyr/aws.s3, pepijn-devries/CopernicusMarine
 X-schema.org-applicationCategory: Antarctic/Southern Ocean
