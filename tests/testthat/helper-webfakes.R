@@ -215,6 +215,13 @@ bb_test_app <- function() {
         html_index(res, c("/elsewhere/extra.nc", "1997/sst_19970101.nc"))
     })
 
+    ## a path that always 404s (the generic handler below would
+    ## otherwise serve any .nc path, so permanent-error tests need this)
+    app$get(webfakes::new_regexp("^/gone/"), function(req, res) {
+        res$set_status(404L)
+        res$send("not found")
+    })
+
     ## generic handler for any remaining files on the emulated site
     app$get(webfakes::new_regexp("[.](nc|txt)$"), function(req, res) {
         send_payload(req, res)

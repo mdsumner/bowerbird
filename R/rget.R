@@ -90,7 +90,7 @@ bb_handler_rget_inner <- function(config, verbose = FALSE, local_dir_only = FALS
     }
 }
 
-bb_rget_from_snapshot <- function(snapshot, wait = 0, accept_download = bb_rget_default_downloads(), accept_download_extra = character(), reject_download = character(), user, password, clobber = 1, no_check_certificate = FALSE, remote_time = TRUE, verbose = FALSE, show_progress = verbose, debug = FALSE, dry_run = FALSE, stop_on_download_error = FALSE, retries = 0, force_local_filename, use_url_directory = TRUE, no_host = FALSE, cut_dirs = 0L, curl_opts, target_s3_args, ...) {
+bb_rget_from_snapshot <- function(snapshot, wait = 0, accept_download = bb_rget_default_downloads(), accept_download_extra = character(), reject_download = character(), user, password, clobber = 1, no_check_certificate = FALSE, remote_time = TRUE, verbose = FALSE, show_progress = verbose, debug = FALSE, dry_run = FALSE, stop_on_download_error = FALSE, retries = 0, parallel_downloads = 1L, force_local_filename, use_url_directory = TRUE, no_host = FALSE, cut_dirs = 0L, curl_opts, target_s3_args, ...) {
     ## parameters from bb_rget that are ignored here: level = 0, accept_follow = c("(/|\\.html?)$"), reject_follow = character(), no_parent = TRUE, no_parent_download = no_parent, relative = FALSE, download_link_rewrite, link_css, link_href. These parameters control the spidering process and are not used here
     assert_that(is.data.frame(snapshot))
     assert_that(is.character(accept_download) || is.function(accept_download))
@@ -121,6 +121,7 @@ bb_rget_from_snapshot <- function(snapshot, wait = 0, accept_download = bb_rget_
         if (is.null(names(curl_opts)) || (length(names(curl_opts)) != length(curl_opts))) stop("curl_opts list must be named")
     }
     assert_that(is.numeric(retries), retries >= 0)
+    assert_that(is.numeric(parallel_downloads), length(parallel_downloads) == 1, parallel_downloads >= 1)
 
     ## is this an s3 target (are we uploading to a bucket, rather than downloading to local file system?)
     ##  `target_s3_args` will contain any global target_s3_args set in bb_config, regardless of whether this particular data source is s3 or not
@@ -172,7 +173,7 @@ bb_rget_from_snapshot <- function(snapshot, wait = 0, accept_download = bb_rget_
     }
     ok <- TRUE
     tryCatch({
-        downloads <- rget_do_downloads(downloads = downloads, use_url_directory = use_url_directory, no_host = no_host, cut_dirs = cut_dirs, target_s3_args = target_s3_args, verbose = verbose, show_progress = show_progress, dry_run = dry_run, clobber = clobber, curl_config = curl_config, wait = wait, retries = retries, stop_on_download_error = stop_on_download_error, remote_time = remote_time)
+        downloads <- rget_do_downloads(downloads = downloads, use_url_directory = use_url_directory, no_host = no_host, cut_dirs = cut_dirs, target_s3_args = target_s3_args, verbose = verbose, show_progress = show_progress, dry_run = dry_run, clobber = clobber, curl_config = curl_config, wait = wait, retries = retries, stop_on_download_error = stop_on_download_error, remote_time = remote_time, parallel_downloads = parallel_downloads)
     }, error = function(e) {
         ## if download was aborted, use NA for ok
         ok <<- if (grepl("callback aborted", conditionMessage(e), ignore.case = TRUE)) NA else FALSE
@@ -213,6 +214,7 @@ bb_rget_from_snapshot <- function(snapshot, wait = 0, accept_download = bb_rget_
 #' @param dry_run logical: if \code{TRUE}, spider the remote site and work out which files would be downloaded, but don't download them
 #' @param stop_on_download_error logical: if \code{TRUE}, the download process will stop if any file download fails. If \code{FALSE}, the process will issue a warning and continue to the next file to download
 #' @param retries integer: number of times to retry a request if it fails with a transient error (similar to curl, a transient error means a timeout, an FTP 4xx response code, or an HTTP 5xx response code
+#' @param parallel_downloads integer: the maximum number of file downloads to run concurrently. The default of 1 downloads files one at a time (the previous behaviour). Values greater than 1 use a curl multi pool and can substantially speed up retrieval of many small files. Concurrent downloads apply to local-filesystem targets only (not \code{target_s3_args}), and are disabled if \code{wait} is greater than 0, because \code{wait} indicates deliberate request pacing for the benefit of the remote server
 #' @param force_local_filename character: if provided, then each \code{url} will be treated as a single URL (no recursion will be conducted). It will be downloaded to a file with name given \code{force_local_filename}, in a local directory determined by the \code{url}. \code{force_local_filename} should be a character vector of the same length as the \code{url} vector
 #' @param use_url_directory logical: if \code{TRUE}, files will be saved into a local directory that follows the URL structure (e.g. files from \code{http://some.where/place} will be saved into directory \code{some.where/place}). If \code{FALSE}, files will be saved into the current directory
 #' @param no_host logical: if \code{use_url_directory = TRUE}, specifying \code{no_host = TRUE} will remove the host name from the directory (e.g. files from files from \code{http://some.where/place} will be saved into directory \code{place})
@@ -232,7 +234,7 @@ bb_rget_from_snapshot <- function(snapshot, wait = 0, accept_download = bb_rget_
 #' @return a list with components 'ok' (TRUE/FALSE), 'files', and 'message' (error or other messages)
 #'
 #' @export
-bb_rget <- function(url, level = 0, wait = 0, accept_follow = c("(/|\\.html?)$"), reject_follow = character(), accept_download = bb_rget_default_downloads(), accept_download_extra = character(), reject_download = character(), user, password, clobber = 1, no_parent = TRUE, no_parent_download = no_parent, no_check_certificate = FALSE, relative = FALSE, remote_time = TRUE, verbose = FALSE, show_progress = verbose, debug = FALSE, dry_run = FALSE, stop_on_download_error = FALSE, retries = 0, force_local_filename, use_url_directory = TRUE, no_host = FALSE, cut_dirs = 0L, link_css = "a", link_href = "href", curl_opts, target_s3_args, download_link_rewrite) {
+bb_rget <- function(url, level = 0, wait = 0, accept_follow = c("(/|\\.html?)$"), reject_follow = character(), accept_download = bb_rget_default_downloads(), accept_download_extra = character(), reject_download = character(), user, password, clobber = 1, no_parent = TRUE, no_parent_download = no_parent, no_check_certificate = FALSE, relative = FALSE, remote_time = TRUE, verbose = FALSE, show_progress = verbose, debug = FALSE, dry_run = FALSE, stop_on_download_error = FALSE, retries = 0, parallel_downloads = 1L, force_local_filename, use_url_directory = TRUE, no_host = FALSE, cut_dirs = 0L, link_css = "a", link_href = "href", curl_opts, target_s3_args, download_link_rewrite) {
     assert_that(is.character(url))
     if (length(url) < 1) return(tibble(ok = TRUE, files = list(tibble(url = character(), file = character(), was_downloaded = logical())), message = ""))
     assert_that(is.numeric(level), level >= 0)
@@ -267,6 +269,7 @@ bb_rget <- function(url, level = 0, wait = 0, accept_follow = c("(/|\\.html?)$")
         if (is.null(names(curl_opts)) || (length(names(curl_opts)) != length(curl_opts))) stop("curl_opts list must be named")
     }
     assert_that(is.numeric(retries), retries >= 0)
+    assert_that(is.numeric(parallel_downloads), length(parallel_downloads) == 1, parallel_downloads >= 1)
     if (missing(download_link_rewrite)) download_link_rewrite <- function(x, ...) x
     assert_that(is.function(download_link_rewrite))
 
@@ -315,7 +318,7 @@ bb_rget <- function(url, level = 0, wait = 0, accept_follow = c("(/|\\.html?)$")
             ## force_local_filename is a special case: just download one file per url
             downloads <- tibble(url = url, file = force_local_filename, was_downloaded = FALSE)
         }
-        downloads <- rget_do_downloads(downloads = downloads, use_url_directory = use_url_directory, no_host = no_host, cut_dirs = cut_dirs, target_s3_args = target_s3_args, verbose = verbose, show_progress = show_progress, dry_run = dry_run, clobber = clobber, curl_config = opts$curl_config, wait = wait, retries = retries, stop_on_download_error = stop_on_download_error, remote_time = remote_time)
+        downloads <- rget_do_downloads(downloads = downloads, use_url_directory = use_url_directory, no_host = no_host, cut_dirs = cut_dirs, target_s3_args = target_s3_args, verbose = verbose, show_progress = show_progress, dry_run = dry_run, clobber = clobber, curl_config = opts$curl_config, wait = wait, retries = retries, stop_on_download_error = stop_on_download_error, remote_time = remote_time, parallel_downloads = parallel_downloads)
     }, error = function(e) {
         ## if download was aborted, use NA for ok
         ok <<- if (grepl("callback aborted", e$message, ignore.case = TRUE)) NA else FALSE
@@ -330,33 +333,53 @@ bb_rget <- function(url, level = 0, wait = 0, accept_follow = c("(/|\\.html?)$")
     tibble(ok = ok, files = list(downloads), message = msg)
 }
 
-rget_do_downloads <- function(downloads, use_url_directory, no_host, cut_dirs, target_s3_args, verbose, show_progress, dry_run, clobber, curl_config, wait, retries, stop_on_download_error, remote_time) {
+rget_do_downloads <- function(downloads, use_url_directory, no_host, cut_dirs, target_s3_args, verbose, show_progress, dry_run, clobber, curl_config, wait, retries, stop_on_download_error, remote_time, parallel_downloads = 1L) {
     if (dry_run && verbose && length(downloads$url) > 0) {
         cat(" dry_run is TRUE, bb_rget is not downloading the following files:\n ", paste(downloads$url, collapse="\n "), "\n", sep = "")
     }
     s3_target <- !missing(target_s3_args) && is_s3_target(target_s3_args)
-    ## for s3 target, check bucket existence and retrieve bucket contents now, no need to do it on every loop iteration
-    bx <- if (!dry_run && s3_target) aws_list_objects(target_s3_args, create = TRUE) else tibble()
-    ## download each file
-    ## keep track of which were actually downloaded
+    ## first pass: resolve the local file name (or s3 object key) for
+    ## every download; this is independent of the downloading itself
+    fnames <- rep(NA_character_, length(downloads$url))
     for (dfi in seq_along(downloads$url)) {
         df <- downloads$url[dfi]
         mydir <- if (use_url_directory) sub("[\\/]$", "", directory_from_url(df, no_host = no_host, cut_dirs = cut_dirs)) else "" ## no trailing filesep
         if (is.na(downloads$file[dfi])) {
-            fname <- if (use_url_directory) file.path(mydir, basename(df)) else basename(df)
+            fnames[dfi] <- if (use_url_directory) file.path(mydir, basename(df)) else basename(df)
         } else {
             ## filename has already been given, by force_local_filename
-            fname <- if (use_url_directory) {
-                         file.path(mydir, downloads$file[dfi]) ## prepend local path
-                     } else {
-                         downloads$file[dfi]
-                     }
+            fnames[dfi] <- if (use_url_directory) {
+                               file.path(mydir, downloads$file[dfi]) ## prepend local path
+                           } else {
+                               downloads$file[dfi]
+                           }
         }
-        if (s3_target) {
-            downloads$file[dfi] <- get_aws_s3_url(bucket = target_s3_args$bucket, region = target_s3_args$region, base_url = target_s3_args$base_url, path = fname)
+        downloads$file[dfi] <- if (s3_target) {
+            get_aws_s3_url(bucket = target_s3_args$bucket, region = target_s3_args$region, base_url = target_s3_args$base_url, path = fnames[dfi])
         } else {
-            downloads$file[dfi] <- fname
+            fnames[dfi]
         }
+    }
+    if (dry_run) return(downloads)
+    ## concurrent downloads apply to local-filesystem targets only. A
+    ## wait value greater than 0 indicates deliberate request pacing for
+    ## the benefit of the remote server, which concurrent transfers
+    ## would defeat, so fall back to the sequential path in that case
+    use_pool <- !s3_target && parallel_downloads > 1L
+    if (use_pool && wait > 0) {
+        if (verbose) cat(" wait > 0, ignoring parallel_downloads and downloading sequentially\n")
+        use_pool <- FALSE
+    }
+    if (use_pool) {
+        return(rget_pool_downloads(downloads = downloads, fnames = fnames, curl_config = curl_config, clobber = clobber, remote_time = remote_time, retries = retries, stop_on_download_error = stop_on_download_error, parallel_downloads = parallel_downloads, verbose = verbose))
+    }
+    ## for s3 target, check bucket existence and retrieve bucket contents now, no need to do it on every loop iteration
+    bx <- if (s3_target) aws_list_objects(target_s3_args, create = TRUE) else tibble()
+    ## download each file
+    ## keep track of which were actually downloaded
+    for (dfi in seq_along(downloads$url)) {
+        df <- downloads$url[dfi]
+        fname <- fnames[dfi]
         if (!dry_run) {
             if (s3_target) {
                 ## bx$Key contains the existing objects
@@ -452,6 +475,127 @@ rget_do_downloads <- function(downloads, use_url_directory, no_host, cut_dirs, t
             }
         }
     }
+    downloads
+}
+
+## Download a set of URLs to the local filesystem using a curl multi
+## pool, with up to parallel_downloads transfers in flight at once.
+## This mirrors the semantics of the sequential download loop in
+## rget_do_downloads:
+##  - clobber 0 skips files that already exist locally without asking
+##    the server; clobber 1 issues conditional requests (per-handle
+##    if-modified-since against the local file mtime); clobber 2
+##    downloads unconditionally
+##  - a completed response that wrote zero bytes is treated as "file
+##    unchanged on server" (this covers both true 304 responses and
+##    libcurl's client-side time-condition enforcement)
+##  - transient failures (connection-level errors, HTTP 5xx, FTP 4xx)
+##    are retried up to `retries` times, with the same backoff schedule
+##    as curl_with_retries; other HTTP errors raise a warning, or an
+##    error if stop_on_download_error is TRUE
+## One intentional difference from the sequential path: with
+## stop_on_download_error = TRUE, transfers already in flight in the
+## same round will complete before the error is raised.
+rget_pool_downloads <- function(downloads, fnames, curl_config, clobber, remote_time, retries, stop_on_download_error, parallel_downloads, verbose) {
+    n <- length(downloads$url)
+    attempts <- rep(0L, n)
+    max_tries <- retries + 1L
+    to_do <- integer(0)
+    for (i in seq_len(n)) {
+        if (clobber < 1 && file.exists(fnames[i])) {
+            if (verbose) cat(" file already exists, not downloading:", downloads$url[i], "\n")
+        } else {
+            to_do <- c(to_do, i)
+        }
+    }
+    stop_msg <- NULL
+    round <- 0L
+    while (length(to_do) > 0 && is.null(stop_msg)) {
+        round <- round + 1L
+        if (round > 1) Sys.sleep(round - 1) ## same backoff schedule as curl_with_retries
+        if (verbose) cat(sprintf(" downloading %d file%s (up to %d in parallel) ...\n", length(to_do), if (length(to_do) > 1) "s" else "", parallel_downloads))
+        pool <- curl::new_pool(total_con = parallel_downloads, host_con = parallel_downloads)
+        state <- new.env(parent = emptyenv())
+        state$results <- list()
+        add_one <- function(i) {
+            ## force the index now: the done/fail callbacks below run
+            ## later, and must not see a lazily-evaluated loop variable
+            force(i)
+            df <- downloads$url[i]
+            myopts <- curl_config$options
+            is_ftp <- grepl("^ftp", df, ignore.case = TRUE)
+            if (is_ftp) myopts$dirlistonly <- 0L
+            if (clobber == 1 && file.exists(fnames[i])) {
+                ## timestamping via curl if-modified-since option
+                myopts$timevalue <- as.numeric(file.info(fnames[i])$mtime)
+                myopts$timecondition <- 3L ## CURL_TIMECOND_IFMODSINCE is value 3
+            }
+            dlf <- tempfile()
+            con <- file(dlf, open = "wb")
+            h <- curl::new_handle(url = URLencode(df))
+            if (length(myopts) > 0) curl::handle_setopt(h, .list = myopts)
+            curl::multi_add(h, done = function(res) {
+                close(con)
+                state$results[[length(state$results) + 1L]] <- list(i = i, dlf = dlf, status_code = res$status_code, headers = res$headers, errmsg = NULL)
+            }, fail = function(errmsg) {
+                close(con)
+                state$results[[length(state$results) + 1L]] <- list(i = i, dlf = dlf, status_code = NA_integer_, headers = NULL, errmsg = errmsg)
+            }, data = con, pool = pool)
+        }
+        for (i in to_do) {
+            attempts[i] <- attempts[i] + 1L
+            add_one(i)
+        }
+        curl::multi_run(pool = pool)
+        next_round <- integer(0)
+        for (r in state$results) {
+            i <- r$i
+            df <- downloads$url[i]
+            fname <- fnames[i]
+            failed <- FALSE
+            transient <- FALSE
+            ermsg <- NULL
+            if (!is.null(r$errmsg)) {
+                ## connection-level failure, treat as transient
+                failed <- TRUE
+                transient <- TRUE
+                ermsg <- paste0("Error downloading ", df, ": ", r$errmsg)
+            } else if (httr::http_error(r$status_code)) {
+                failed <- TRUE
+                is_ftp <- grepl("^ftp", df, ignore.case = TRUE)
+                transient <- grepl("^5", r$status_code) || (is_ftp && grepl("^4", r$status_code))
+                ermsg <- paste0("Error downloading ", df, ": ", httr::http_status(r$status_code)$message)
+            }
+            if (!failed) {
+                if (file.exists(r$dlf) && file.info(r$dlf)$size > 0) {
+                    ## file was updated
+                    downloads$was_downloaded[i] <- TRUE
+                    if (!dir.exists(dirname(fname))) dir.create(dirname(fname), recursive = TRUE)
+                    if (file.exists(fname)) file.remove(fname)
+                    file.copy(r$dlf, fname)
+                    file.remove(r$dlf)
+                    ## set local file time if appropriate
+                    if (remote_time) set_file_timestamp(path = fname, hdrs = parse_headers_list(r$headers))
+                    if (verbose) cat(" downloaded:", df, "\n")
+                } else {
+                    if (file.exists(r$dlf)) file.remove(r$dlf)
+                    if (verbose) cat(" file unchanged on server, not downloading:", df, "\n")
+                }
+            } else {
+                if (file.exists(r$dlf)) file.remove(r$dlf)
+                if (transient && attempts[i] < max_tries) {
+                    next_round <- c(next_round, i)
+                } else if (stop_on_download_error) {
+                    if (is.null(stop_msg)) stop_msg <- ermsg
+                } else {
+                    warning(ermsg)
+                    if (verbose) cat(ermsg, "\n")
+                }
+            }
+        }
+        to_do <- next_round
+    }
+    if (!is.null(stop_msg)) stop(stop_msg)
     downloads
 }
 
