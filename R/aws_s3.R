@@ -4,10 +4,11 @@
 #' The method arguments accepted by \code{bb_handler_aws_s3} are currently:
 #' \itemize{
 #'   \item "bucket" string: name of the bucket (defaults to "")
-#'   \item "base_url" string: as for \code{\link[aws.s3]{s3HTTP}}
-#'   \item "region" string: as for \code{\link[aws.s3]{s3HTTP}}
-#'   \item "use_https" logical: as for \code{\link[aws.s3]{s3HTTP}}
-#'   \item "prefix" string: as for \code{\link[aws.s3]{get_bucket}}; only keys in the bucket that begin with the specified prefix will be processed
+#'   \item "base_url" string: the S3 endpoint host (e.g. "s3.amazonaws.com" for AWS, or a custom endpoint such as "projects.pawsey.org.au")
+#'   \item "region" string: the S3 region; for non-AWS endpoints this is prepended to the base_url if non-empty
+#'   \item "use_https" logical: if TRUE (the default), use https for S3 requests
+#'   \item "prefix" string: only keys in the bucket that begin with the specified prefix will be processed
+#'   \item "anonymous" logical: if TRUE, make unsigned (anonymous) requests; if FALSE, require the standard credential chain to resolve; if not given, credentials are used when they can be resolved and requests are anonymous otherwise
 #'   \item and other parameters passed to the \code{\link{bb_rget}} function, including "accept_download", "accept_download_extra", "reject_download"
 #' }
 #' Note that the "prefix", "accept_download", "accept_download_extra", "reject_download" parameters can be used to restrict which files are downloaded from the bucket.
@@ -32,8 +33,8 @@
 #'            method = list("bb_handler_aws_s3", region = "silo-open-data.s3",
 #'                          base_url = "amazonaws.com", prefix = "Official/annual/monthly_rain/",
 #'                          accept_download = "2005\\.monthly_rain\\.nc$"),
-#'            comment = "The unusual specification of region and base_url is a workaround for
-#'                       an aws.s3 issue, see https://github.com/cloudyr/aws.s3/issues/318",
+#'            comment = "The unusual specification of region and base_url is a legacy
+#'                       workaround pattern that is still recognised, see the package NEWS",
 #'            postprocess = NULL,
 #'            collection_size = 0.02,
 #'            data_group = "Climate")
@@ -65,7 +66,7 @@ bb_handler_aws_s3_inner <- function(config, verbose = FALSE, local_dir_only = FA
     if (is.null(s3args$bucket)) s3args$bucket <- ""
     ##if (!"max" %in% names(s3args)) s3args$max <- 1000L
     ## args to pass to all s3HTTP calls
-    s3HTTP_args <- s3args[intersect(names(s3args), c("bucket", "base_url", "region", "use_https"))]
+    s3HTTP_args <- s3args[intersect(names(s3args), c("bucket", "base_url", "region", "use_https", "anonymous", "key", "secret"))]
     ## "key" and "secret" could go here but aren't (yet) propagated into the rget calls below
     if (local_dir_only) {
         this_url <- file.path(do.call(get_aws_s3_url, c(list(path = paste0("/", s3args$prefix)), s3HTTP_args)), "dummy")
@@ -77,8 +78,13 @@ bb_handler_aws_s3_inner <- function(config, verbose = FALSE, local_dir_only = FA
     if (!is.null(myargs$bucketlist_json)) warning("the `bucketlist_json` parameter has been replaced by `bucket_browser_url`, ignoring")
     if (is.null(myargs$bucket_browser_url)) {
         ## TODO handle multiple buckets (in s3HTTP_args)
-        bx <- do.call(aws.s3::get_bucket, c(s3args[intersect(names(s3args), c("max", "prefix"))], s3HTTP_args, list(verbose = TRUE)))
-        all_urls <- vapply(bx, function(z) do.call(get_aws_s3_url, c(list(path = paste0("/", z$Key)), s3HTTP_args)), FUN.VALUE = "", USE.NAMES = FALSE)
+        ## list the bucket contents (anonymously, unless credentials are
+        ## discoverable); note that unlike the s3 target path we do not
+        ## head_bucket first, because some public buckets permit listing
+        ## but not HEAD
+        client <- paws_s3_client(s3HTTP_args)
+        bx <- paws_list_keys(client, prefix = s3args$prefix, max = s3args$max)
+        all_urls <- vapply(bx$Key, function(z) do.call(get_aws_s3_url, c(list(path = paste0("/", z)), s3HTTP_args)), FUN.VALUE = "", USE.NAMES = FALSE)
         ## haven't tried or tested sources with hierarchical structure
     } else {
         ## for providers that don't support bucket indexing
@@ -177,43 +183,114 @@ s3_faux_inner <- function(bucket_browser_url, bucket, prefix, out = c(), seen = 
 }
 ## nocov end
 
-## internal helper function for calling aws.s3 functions
-## should perhaps consider using the paws-r package instead?
-aws_fun <- function(fun, ...) {
-    rgs <- list(...)
-    if (length(rgs) == 1 && is.list(rgs)) rgs <- rgs[[1]]
-    rgs <- rgs[names(rgs) %in% names(c(formals(fun), formals(aws.s3::s3HTTP)))]
-    m <- tryCatch({
-        out <- do.call(fun, rgs)
-        NULL
-    }, condition = function(m) m)
-    if (!is.null(m) && inherits(m, c("message", "error"))) {
-        ## HEAD aws.s3 operations return errors as messages: promote them back to errors
-        stop("Error in ", as.character(match.call(fun)[2]), ": ", conditionMessage(m), call. = FALSE)
+## Internal helper: translate bowerbird's aws.s3-style s3_args into a
+## paws.storage client plus an effective bucket name. The argument
+## names accepted here (bucket, base_url, region, use_https, key,
+## secret) are unchanged from the previous aws.s3-based implementation,
+## so existing source definitions continue to work.
+##
+## Endpoint composition follows the same rules as get_aws_s3_url:
+##  - base_url "s3.amazonaws.com" (or missing) means standard AWS, and
+##    the region (if any, and not us-east-1) selects a regional endpoint
+##  - any other base_url is a custom endpoint (e.g. "projects.pawsey.org.au"),
+##    optionally prefixed with the region, and is addressed path-style
+## One workaround pattern is also recognised: some older source
+## definitions encode the bucket in the region (e.g. region =
+## "silo-open-data.s3", base_url = "amazonaws.com" with an empty
+## bucket); that is translated back to a standard AWS endpoint with the
+## bucket extracted from the region.
+##
+## Credentials: explicit key/secret in s3_args are used if provided;
+## otherwise, if AWS credentials are discoverable from the environment
+## they are used (the standard paws credential chain); otherwise the
+## request is made anonymously (suitable for public buckets).
+paws_s3_client <- function(s3_args) {
+    bucket <- if (!is.null(s3_args$bucket)) s3_args$bucket else ""
+    base_url <- if (!is.null(s3_args$base_url) && nzchar(s3_args$base_url)) s3_args$base_url else "s3.amazonaws.com"
+    region <- if (!is.null(s3_args$region)) s3_args$region else ""
+    use_https <- if (!is.null(s3_args$use_https)) isTRUE(s3_args$use_https) else TRUE
+    cfg <- list()
+    if (!nzchar(bucket) && identical(base_url, "amazonaws.com") && grepl("\\.s3$", region)) {
+        ## the aws.s3 workaround pattern: bucket encoded in the region
+        bucket <- sub("\\.s3$", "", region)
+        region <- ""
+        base_url <- "s3.amazonaws.com"
     }
-    out
+    if (identical(base_url, "s3.amazonaws.com")) {
+        ## standard AWS: let paws construct the endpoint from the region
+        cfg$region <- if (nzchar(region)) region else "us-east-1"
+    } else {
+        host <- if (nzchar(region)) paste0(region, ".", base_url) else base_url
+        cfg$endpoint <- paste0("http", if (use_https) "s", "://", host)
+        cfg$region <- if (nzchar(region)) region else "us-east-1"
+        ## custom (non-AWS) endpoints generally require path-style addressing
+        cfg$s3_force_path_style <- TRUE
+    }
+    if (!is.null(s3_args$key) && !is.null(s3_args$secret)) {
+        creds <- list(access_key_id = s3_args$key, secret_access_key = s3_args$secret)
+        if (!is.null(s3_args$session_token)) creds$session_token <- s3_args$session_token
+        cfg$credentials <- list(creds = creds)
+    } else if (isTRUE(s3_args$anonymous)) {
+        ## explicitly requested anonymous (unsigned) requests
+        cfg$credentials <- list(anonymous = TRUE)
+    } else if (!isFALSE(s3_args$anonymous)) {
+        ## no explicit instruction: use the standard paws credential
+        ## chain if it can actually resolve credentials, otherwise fall
+        ## back to anonymous (suitable for public buckets). Note that
+        ## merely having a credentials file is not enough: it must
+        ## resolve (e.g. a file containing only non-default profiles,
+        ## with no AWS_PROFILE set, does not)
+        creds_ok <- tryCatch({ paws.common::locate_credentials(); TRUE }, error = function(e) FALSE)
+        if (!creds_ok) cfg$credentials <- list(anonymous = TRUE)
+    }
+    ## (s3_args$anonymous = FALSE forces the default credential chain,
+    ## surfacing its error if credentials cannot be resolved)
+    list(svc = paws.storage::s3(config = cfg), bucket = bucket)
 }
 
-## internal helper, wrapper around get_bucket_df but checking bucket existence (and optionally creating bucket) first
+## Internal helper: list the objects in a bucket (honouring an optional
+## prefix and an optional cap on the number of keys), following
+## continuation tokens across pages. Returns a tibble with columns Key
+## and LastModified (POSIXct), matching what the previous
+## aws.s3::get_bucket_df-based code provided to its callers.
+paws_list_keys <- function(client, prefix = NULL, max = NULL) {
+    out_key <- character(0)
+    out_lm <- as.POSIXct(character(0))
+    token <- NULL
+    repeat {
+        rgs <- list(Bucket = client$bucket)
+        if (!is.null(prefix) && nzchar(prefix)) rgs$Prefix <- prefix
+        if (!is.null(token)) rgs$ContinuationToken <- token
+        res <- do.call(client$svc$list_objects_v2, rgs)
+        for (o in res$Contents) {
+            out_key <- c(out_key, o$Key)
+            out_lm <- c(out_lm, o$LastModified)
+        }
+        if (!isTRUE(res$IsTruncated) || length(res$NextContinuationToken) < 1) break
+        if (!is.null(max) && length(out_key) >= max) break
+        token <- res$NextContinuationToken
+    }
+    if (!is.null(max) && length(out_key) > max) {
+        out_key <- out_key[seq_len(max)]
+        out_lm <- out_lm[seq_len(max)]
+    }
+    tibble(Key = out_key, LastModified = out_lm)
+}
+
+## internal helper, list bucket contents, checking bucket existence (and optionally creating the bucket) first
 aws_list_objects <- function(s3_args, create = FALSE) {
-    chk <- aws_fun(aws.s3::bucketlist, s3_args[setdiff(names(s3_args), "bucket")])
-    ##chk <- tryCatch(aws_fun(aws.s3::bucket_exists, s3_args), error = function(e) stop("no can do"))
-    ## bucket_exists returns 404 error if the bucket does not exist, 403 error if it exists but is inaccessible to these credentials?
-    if ((nrow(chk) < 1 || !s3_args$bucket %in% chk$Bucket)) {
+    s3_args <- check_s3_args(s3_args)
+    client <- paws_s3_client(s3_args)
+    bucket_exists <- tryCatch({ client$svc$head_bucket(Bucket = client$bucket); TRUE }, error = function(e) FALSE)
+    if (!bucket_exists) {
         if (isTRUE(create)) {
-            chk <- tryCatch(aws_fun(aws.s3::put_bucket, s3_args), error = function(e) stop("Could not create bucket. ", conditionMessage(e)))
+            tryCatch(client$svc$create_bucket(Bucket = client$bucket), error = function(e) stop("Could not create bucket. ", conditionMessage(e)))
         } else {
             stop("bucket does not exist")
         }
     }
-    ## get bucket contents
-    tryCatch({
-        bx <- aws_fun(aws.s3::get_bucket_df, s3_args)
-        bx$LastModified <- lubridate::ymd_hms(bx$LastModified)
-    }, error = function(e) {
-        stop("Could not retrieve bucket contents. Error message was: ", conditionMessage(e))
-    })
-    bx
+    tryCatch(paws_list_keys(client, prefix = s3_args$prefix, max = s3_args$max),
+             error = function(e) stop("Could not retrieve bucket contents. Error message was: ", conditionMessage(e)))
 }
 
 ## helper function to see if a source has been specified as an s3 target
@@ -223,11 +300,14 @@ is_s3_target <- function(x) {
     "bucket" %in% names(x)
 }
 
-## check s3 parms, insert defaults if missing?
+## check s3 parms, insert defaults if missing
 check_s3_args <- function(s3_args) {
-    if (length(s3_args) < 1 || !"bucket" %in% s3_args) return(s3_args)
+    ## NOTE: this previously tested `"bucket" %in% s3_args` (values, not
+    ## names), so the base_url/region requirement was never actually
+    ## enforced. The names bug is fixed here, and the hard requirement
+    ## dropped: paws_s3_client supplies defaults (base_url
+    ## "s3.amazonaws.com", region "") for anything not given
+    if (length(s3_args) < 1 || !"bucket" %in% names(s3_args)) return(s3_args)
     if (is.null(s3_args$region)) s3_args$region <- "" ## default to empty string
-    reqd <- c("base_url", "region") ## "secret", "key" ## these aren't mandatory on open-access buckets?
-    if (!all(reqd %in% names(s3_args))) stop("s3_args is missing required parameter(s): ", paste(setdiff(reqd, names(s3_args)), collapse = ", "))
     s3_args
 }

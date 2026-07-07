@@ -1,7 +1,7 @@
 Package: bowerbird
 Type: Package
 Title: Keep a Collection of Sparkly Data Resources
-Version: 0.19.2.9003
+Version: 0.19.2.9004
 Authors@R: c(person("Ben", "Raymond", email = "ben.raymond@aad.gov.au", role = c("aut", "cre")),
              person("Michael", "Sumner", role = "aut"),
              person("Miles", "McBain", email = "miles.mcbain@gmail.com", role = c("rev", "ctb")),
@@ -15,7 +15,8 @@ Depends: R (>= 3.3.0)
 Imports:
     archive,
     assertthat,
-    aws.s3 (>= 0.3.22),
+    paws.common (>= 0.8.0),
+    paws.storage,
     CopernicusMarine (> 0.2.6.0001),
     curl,
     fs,
@@ -41,7 +42,7 @@ Suggests:
     testthat,
     webfakes
 VignetteBuilder: knitr
-Remotes: cloudyr/aws.s3, pepijn-devries/CopernicusMarine
+Remotes: pepijn-devries/CopernicusMarine
 X-schema.org-applicationCategory: Antarctic/Southern Ocean
 X-schema.org-keywords: ropensci, Antarctic, Southern Ocean, data, environmental, satellite, climate
 X-schema.org-isPartOf: https://ropensci.org, https://scar.org

@@ -28,6 +28,7 @@ bb_rget(
   dry_run = FALSE,
   stop_on_download_error = FALSE,
   retries = 0,
+  parallel_downloads = 1L,
   force_local_filename,
   use_url_directory = TRUE,
   no_host = FALSE,
@@ -86,6 +87,8 @@ bb_rget_default_downloads()
 
 \item{retries}{integer: number of times to retry a request if it fails with a transient error (similar to curl, a transient error means a timeout, an FTP 4xx response code, or an HTTP 5xx response code}
 
+\item{parallel_downloads}{integer: the maximum number of file downloads to run concurrently. The default of 1 downloads files one at a time (the previous behaviour). Values greater than 1 use a curl multi pool and can substantially speed up retrieval of many small files. Concurrent downloads apply to local-filesystem targets only (not \code{target_s3_args}), and are disabled if \code{wait} is greater than 0, because \code{wait} indicates deliberate request pacing for the benefit of the remote server}
+
 \item{force_local_filename}{character: if provided, then each \code{url} will be treated as a single URL (no recursion will be conducted). It will be downloaded to a file with name given \code{force_local_filename}, in a local directory determined by the \code{url}. \code{force_local_filename} should be a character vector of the same length as the \code{url} vector}
 
 \item{use_url_directory}{logical: if \code{TRUE}, files will be saved into a local directory that follows the URL structure (e.g. files from \code{http://some.where/place} will be saved into directory \code{some.where/place}). If \code{FALSE}, files will be saved into the current directory}
@@ -100,7 +103,7 @@ bb_rget_default_downloads()
 
 \item{curl_opts}{named list: options to use with \code{curl} downloads, passed to the \code{.list} parameter of \code{curl::new_handle}}
 
-\item{target_s3_args}{list: named list or arguments to provide to \code{\link[aws.s3]{get_bucket_df}} and \code{\link[aws.s3]{put_object}}. Files will be uploaded into that bucket instead of the local filesystem}
+\item{target_s3_args}{list: list: named list of S3 connection details (bucket, base_url, region, and optionally key/secret credentials). Files will be uploaded into that bucket instead of the local filesystem}
 
 \item{download_link_rewrite}{function: if supplied, this function will be applied to each download link after it is scraped from the source page and expanded to an absolute URL but before it is checked against \code{accept_download}. This function should take three parameters:
   \itemize{

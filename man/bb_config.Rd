@@ -18,7 +18,7 @@ bb_config(
 
 \item{wget_global_flags}{list: wget flags that will be applied to all data sources that call \code{bb_wget}. These will be appended to the data-source-specific wget flags provided via the source's method argument}
 
-\item{target_s3_args}{list: arguments to pass to \code{aws.s3} function calls. Will be used for all data sets that are uploading to s3 targets}
+\item{target_s3_args}{list: named list of S3 connection details (bucket, base_url, region, and optionally key/secret credentials). Will be used for all data sets that are uploading to s3 targets}
 
 \item{http_proxy}{string: URL of HTTP proxy to use e.g. 'http://your.proxy:8080' (NULL for no proxy)}
 

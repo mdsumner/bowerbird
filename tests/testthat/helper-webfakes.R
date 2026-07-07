@@ -229,3 +229,191 @@ bb_test_app <- function() {
 
     app
 }
+
+## A minimal S3-compatible mock server, sufficient for testing
+## bowerbird's S3 source and target paths without credentials or
+## network access. Supports (path-style addressing only):
+##
+##   HEAD /{bucket}                    bucket existence
+##   PUT  /{bucket}                    create bucket
+##   GET  /{bucket}?list-type=2        ListObjectsV2 with prefix and
+##                                     continuation-token; pages are
+##                                     capped at 3 keys to exercise
+##                                     pagination in every test
+##   PUT  /{bucket}/{key}              store an object
+##   GET  /{bucket}/{key}              retrieve an object
+##
+## Authorization headers are ignored (anonymous and signed requests are
+## both accepted). All state lives in app$locals$buckets.
+bb_s3_app <- function() {
+    app <- webfakes::new_app()
+    app$locals$buckets <- list()
+    app$locals$page_size <- 3L
+
+    ## NOTE the app runs in a subprocess: everything the handlers use
+    ## must be defined here (see the note in bb_test_app above)
+    nvl <- function(a, b) if (is.null(a)) b else a
+    iso <- function(t) format(t, "%Y-%m-%dT%H:%M:%S.000Z", tz = "GMT")
+    xesc <- function(x) {
+        x <- gsub("&", "&amp;", x, fixed = TRUE)
+        x <- gsub("<", "&lt;", x, fixed = TRUE)
+        gsub(">", "&gt;", x, fixed = TRUE)
+    }
+
+    app$use(webfakes::mw_raw(type = "*"))
+
+    app$head(webfakes::new_regexp("^/(?<bucket>[^/]+)$"), function(req, res) {
+        if (is.null(req$app$locals$buckets[[req$params$bucket]])) {
+            res$set_status(404L)$send("")
+        } else {
+            res$set_status(200L)$send("")
+        }
+    })
+    app$put(webfakes::new_regexp("^/(?<bucket>[^/]+)$"), function(req, res) {
+        b <- req$params$bucket
+        if (is.null(req$app$locals$buckets[[b]])) req$app$locals$buckets[[b]] <- list()
+        res$set_status(200L)$send("")
+    })
+    app$get(webfakes::new_regexp("^/(?<bucket>[^/]+)$"), function(req, res) {
+        b <- req$params$bucket
+        objs <- req$app$locals$buckets[[b]]
+        if (is.null(objs)) { res$set_status(404L); return(res$send("")) }
+        keys <- sort(names(objs))
+        pfx <- nvl(req$query$prefix, "")
+        if (nzchar(pfx)) keys <- keys[startsWith(keys, pfx)]
+        start <- 1L
+        tok <- req$query[["continuation-token"]]
+        if (!is.null(tok)) start <- as.integer(tok)
+        pg <- req$app$locals$page_size
+        end <- min(start + pg - 1L, length(keys))
+        page <- if (start <= length(keys)) keys[start:end] else character(0)
+        trunc <- end < length(keys)
+        xml <- paste0("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
+            "<Name>", xesc(b), "</Name><Prefix>", xesc(pfx), "</Prefix>",
+            "<KeyCount>", length(page), "</KeyCount><MaxKeys>", pg, "</MaxKeys>",
+            "<IsTruncated>", tolower(trunc), "</IsTruncated>",
+            paste0(vapply(page, function(k) paste0("<Contents><Key>", xesc(k),
+                "</Key><LastModified>", iso(objs[[k]]$lm),
+                "</LastModified><ETag>\"etag\"</ETag><Size>", length(objs[[k]]$content),
+                "</Size><StorageClass>STANDARD</StorageClass></Contents>"),
+                FUN.VALUE = ""), collapse = ""),
+            if (trunc) paste0("<NextContinuationToken>", end + 1L, "</NextContinuationToken>"),
+            "</ListBucketResult>")
+        res$set_type("application/xml")$send(xml)
+    })
+    app$put(webfakes::new_regexp("^/(?<bucket>[^/]+)/(?<key>.+)$"), function(req, res) {
+        b <- req$params$bucket
+        k <- utils::URLdecode(req$params$key)
+        if (is.null(req$app$locals$buckets[[b]])) { res$set_status(404L); return(res$send("")) }
+        req$app$locals$buckets[[b]][[k]] <- list(content = nvl(req$.body, raw(0)), lm = Sys.time())
+        res$set_status(200L)$send("")
+    })
+    app$get(webfakes::new_regexp("^/(?<bucket>[^/]+)/(?<key>.+)$"), function(req, res) {
+        b <- req$params$bucket
+        k <- utils::URLdecode(req$params$key)
+        o <- req$app$locals$buckets[[b]][[k]]
+        if (is.null(o)) { res$set_status(404L); return(res$send("")) }
+        lct <- Sys.getlocale("LC_TIME")
+        on.exit(try(Sys.setlocale("LC_TIME", lct), silent = TRUE), add = TRUE)
+        try(Sys.setlocale("LC_TIME", "C"), silent = TRUE)
+        res$set_header("Last-Modified", format(o$lm, "%a, %d %b %Y %H:%M:%S GMT", tz = "GMT"))
+        res$set_type("application/octet-stream")$send(o$content)
+    })
+
+    app
+}
+
+## A minimal S3-compatible mock server, sufficient for testing
+## bowerbird's S3 source and target paths without credentials or
+## network access. Supports (path-style addressing only):
+##
+##   HEAD /{bucket}                    bucket existence
+##   PUT  /{bucket}                    create bucket
+##   GET  /{bucket}?list-type=2        ListObjectsV2 with prefix and
+##                                     continuation-token; pages are
+##                                     capped at 3 keys to exercise
+##                                     pagination in every test
+##   PUT  /{bucket}/{key}              store an object
+##   GET  /{bucket}/{key}              retrieve an object
+##
+## Authorization headers are ignored (anonymous and signed requests are
+## both accepted). All state lives in app$locals$buckets.
+bb_s3_app <- function() {
+    app <- webfakes::new_app()
+    app$locals$buckets <- list()
+    app$locals$page_size <- 3L
+
+    ## NOTE the app runs in a subprocess: everything the handlers use
+    ## must be defined here (see the note in bb_test_app above)
+    nvl <- function(a, b) if (is.null(a)) b else a
+    iso <- function(t) format(t, "%Y-%m-%dT%H:%M:%S.000Z", tz = "GMT")
+    xesc <- function(x) {
+        x <- gsub("&", "&amp;", x, fixed = TRUE)
+        x <- gsub("<", "&lt;", x, fixed = TRUE)
+        gsub(">", "&gt;", x, fixed = TRUE)
+    }
+
+    app$use(webfakes::mw_raw(type = "*"))
+
+    app$head(webfakes::new_regexp("^/(?<bucket>[^/]+)$"), function(req, res) {
+        if (is.null(req$app$locals$buckets[[req$params$bucket]])) {
+            res$set_status(404L)$send("")
+        } else {
+            res$set_status(200L)$send("")
+        }
+    })
+    app$put(webfakes::new_regexp("^/(?<bucket>[^/]+)$"), function(req, res) {
+        b <- req$params$bucket
+        if (is.null(req$app$locals$buckets[[b]])) req$app$locals$buckets[[b]] <- list()
+        res$set_status(200L)$send("")
+    })
+    app$get(webfakes::new_regexp("^/(?<bucket>[^/]+)$"), function(req, res) {
+        b <- req$params$bucket
+        objs <- req$app$locals$buckets[[b]]
+        if (is.null(objs)) { res$set_status(404L); return(res$send("")) }
+        keys <- sort(names(objs))
+        pfx <- nvl(req$query$prefix, "")
+        if (nzchar(pfx)) keys <- keys[startsWith(keys, pfx)]
+        start <- 1L
+        tok <- req$query[["continuation-token"]]
+        if (!is.null(tok)) start <- as.integer(tok)
+        pg <- req$app$locals$page_size
+        end <- min(start + pg - 1L, length(keys))
+        page <- if (start <= length(keys)) keys[start:end] else character(0)
+        trunc <- end < length(keys)
+        xml <- paste0("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
+            "<Name>", xesc(b), "</Name><Prefix>", xesc(pfx), "</Prefix>",
+            "<KeyCount>", length(page), "</KeyCount><MaxKeys>", pg, "</MaxKeys>",
+            "<IsTruncated>", tolower(trunc), "</IsTruncated>",
+            paste0(vapply(page, function(k) paste0("<Contents><Key>", xesc(k),
+                "</Key><LastModified>", iso(objs[[k]]$lm),
+                "</LastModified><ETag>\"etag\"</ETag><Size>", length(objs[[k]]$content),
+                "</Size><StorageClass>STANDARD</StorageClass></Contents>"),
+                FUN.VALUE = ""), collapse = ""),
+            if (trunc) paste0("<NextContinuationToken>", end + 1L, "</NextContinuationToken>"),
+            "</ListBucketResult>")
+        res$set_type("application/xml")$send(xml)
+    })
+    app$put(webfakes::new_regexp("^/(?<bucket>[^/]+)/(?<key>.+)$"), function(req, res) {
+        b <- req$params$bucket
+        k <- utils::URLdecode(req$params$key)
+        if (is.null(req$app$locals$buckets[[b]])) { res$set_status(404L); return(res$send("")) }
+        req$app$locals$buckets[[b]][[k]] <- list(content = nvl(req$.body, raw(0)), lm = Sys.time())
+        res$set_status(200L)$send("")
+    })
+    app$get(webfakes::new_regexp("^/(?<bucket>[^/]+)/(?<key>.+)$"), function(req, res) {
+        b <- req$params$bucket
+        k <- utils::URLdecode(req$params$key)
+        o <- req$app$locals$buckets[[b]][[k]]
+        if (is.null(o)) { res$set_status(404L); return(res$send("")) }
+        lct <- Sys.getlocale("LC_TIME")
+        on.exit(try(Sys.setlocale("LC_TIME", lct), silent = TRUE), add = TRUE)
+        try(Sys.setlocale("LC_TIME", "C"), silent = TRUE)
+        res$set_header("Last-Modified", format(o$lm, "%a, %d %b %Y %H:%M:%S GMT", tz = "GMT"))
+        res$set_type("application/octet-stream")$send(o$content)
+    })
+
+    app
+}

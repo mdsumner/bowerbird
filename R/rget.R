@@ -229,7 +229,7 @@ bb_rget_from_snapshot <- function(snapshot, wait = 0, accept_download = bb_rget_
 #'   }
 #' and it should return a copy of \code{x}, with entries appropriately modified.
 #' @param curl_opts named list: options to use with \code{curl} downloads, passed to the \code{.list} parameter of \code{curl::new_handle}
-#' @param target_s3_args list: named list or arguments to provide to \code{\link[aws.s3]{get_bucket_df}} and \code{\link[aws.s3]{put_object}}. Files will be uploaded into that bucket instead of the local filesystem
+#' @param target_s3_args list: list: named list of S3 connection details (bucket, base_url, region, and optionally key/secret credentials). Files will be uploaded into that bucket instead of the local filesystem
 #'
 #' @return a list with components 'ok' (TRUE/FALSE), 'files', and 'message' (error or other messages)
 #'
@@ -355,7 +355,7 @@ rget_do_downloads <- function(downloads, use_url_directory, no_host, cut_dirs, t
                            }
         }
         downloads$file[dfi] <- if (s3_target) {
-            get_aws_s3_url(bucket = target_s3_args$bucket, region = target_s3_args$region, base_url = target_s3_args$base_url, path = fnames[dfi])
+            get_aws_s3_url(bucket = target_s3_args$bucket, region = target_s3_args$region, base_url = target_s3_args$base_url, path = fnames[dfi], use_https = if (!is.null(target_s3_args$use_https)) isTRUE(target_s3_args$use_https) else TRUE)
         } else {
             fnames[dfi]
         }
@@ -375,6 +375,7 @@ rget_do_downloads <- function(downloads, use_url_directory, no_host, cut_dirs, t
     }
     ## for s3 target, check bucket existence and retrieve bucket contents now, no need to do it on every loop iteration
     bx <- if (s3_target) aws_list_objects(target_s3_args, create = TRUE) else tibble()
+    s3_client <- if (s3_target) paws_s3_client(check_s3_args(target_s3_args)) else NULL
     ## download each file
     ## keep track of which were actually downloaded
     for (dfi in seq_along(downloads$url)) {
@@ -434,12 +435,16 @@ rget_do_downloads <- function(downloads, use_url_directory, no_host, cut_dirs, t
                             ## upload to destination s3 bucket
                             downloads$was_downloaded[dfi] <- TRUE
                             cat(if (show_progress) "\n", "Uploading to s3 target ... ")##, if (show_progress) "\n")
-                            rgs <- target_s3_args[names(target_s3_args) %in% names(c(formals(aws.s3::get_bucket_df), formals(aws.s3::s3HTTP)))]
-                            rgs$file <- req$content
-                            rgs$object <- fname
-                            s3_up_ok <- tryCatch(
-                                aws_fun(aws.s3::put_object, c(rgs, list(multipart = TRUE))), error = function(e) conditionMessage(e)) ## TRUE on success, error message otherwise
-                            ## previously also passed show_progress = show_progress, but this somehow causes errors in some cases
+                            ## note: this uploads the object in a single PUT
+                            ## request, which is subject to the S3 single-PUT
+                            ## object size limit (5 GB); objects are held in
+                            ## memory before upload (as previously), so files
+                            ## approaching that size were already impractical
+                            ## via this route
+                            s3_up_ok <- tryCatch({
+                                s3_client$svc$put_object(Bucket = s3_client$bucket, Key = fname, Body = req$content)
+                                TRUE
+                            }, error = function(e) conditionMessage(e)) ## TRUE on success, error message otherwise
                             if (verbose) {
                                 if (identical(s3_up_ok, TRUE)) {
                                     cat(if (show_progress) "\n", "done.\n")

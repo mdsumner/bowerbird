@@ -17,10 +17,11 @@ This is a handler function to be used with AWS S3 data providers. This function 
 The method arguments accepted by \code{bb_handler_aws_s3} are currently:
 \itemize{
   \item "bucket" string: name of the bucket (defaults to "")
-  \item "base_url" string: as for \code{\link[aws.s3]{s3HTTP}}
-  \item "region" string: as for \code{\link[aws.s3]{s3HTTP}}
-  \item "use_https" logical: as for \code{\link[aws.s3]{s3HTTP}}
-  \item "prefix" string: as for \code{\link[aws.s3]{get_bucket}}; only keys in the bucket that begin with the specified prefix will be processed
+  \item "base_url" string: the S3 endpoint host (e.g. "s3.amazonaws.com" for AWS, or a custom endpoint such as "projects.pawsey.org.au")
+  \item "region" string: the S3 region; for non-AWS endpoints this is prepended to the base_url if non-empty
+  \item "use_https" logical: if TRUE (the default), use https for S3 requests
+  \item "prefix" string: only keys in the bucket that begin with the specified prefix will be processed
+  \item "anonymous" logical: if TRUE, make unsigned (anonymous) requests; if FALSE, require the standard credential chain to resolve; if not given, credentials are used when they can be resolved and requests are anonymous otherwise
   \item and other parameters passed to the \code{\link{bb_rget}} function, including "accept_download", "accept_download_extra", "reject_download"
 }
 Note that the "prefix", "accept_download", "accept_download_extra", "reject_download" parameters can be used to restrict which files are downloaded from the bucket.
@@ -42,8 +43,8 @@ Note that the "prefix", "accept_download", "accept_download_extra", "reject_down
            method = list("bb_handler_aws_s3", region = "silo-open-data.s3",
                          base_url = "amazonaws.com", prefix = "Official/annual/monthly_rain/",
                          accept_download = "2005\\\\.monthly_rain\\\\.nc$"),
-           comment = "The unusual specification of region and base_url is a workaround for
-                      an aws.s3 issue, see https://github.com/cloudyr/aws.s3/issues/318",
+           comment = "The unusual specification of region and base_url is a legacy
+                      workaround pattern that is still recognised, see the package NEWS",
            postprocess = NULL,
            collection_size = 0.02,
            data_group = "Climate")
