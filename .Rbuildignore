@@ -12,3 +12,5 @@
 ^codemeta\.json$
 ^\.github$
 ^pkgdown$
+^\.positai$
+^\.claude$
